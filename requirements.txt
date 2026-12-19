@@ -2,7 +2,8 @@ openai-whisper
 transformers
 torch
 moviepy
+deep-translator
 streamlit
 faster-whisper
-deep-translator
-ffmpeg
+numpy
+imageio-ffmpeg
