@@ -1,5 +1,7 @@
-flask
 openai-whisper
 transformers
 torch
 moviepy
+streamlit
+faster-whisper
+deep-translator
