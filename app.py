@@ -2,6 +2,7 @@ import os
 import subprocess
 import tempfile
 
+import numpy as np
 import streamlit as st
 from deep_translator import GoogleTranslator
 from faster_whisper import WhisperModel
@@ -17,6 +18,14 @@ LANGS = {"Same as spoken": None, "English": "en", "Urdu": "ur", "Hindi": "hi",
 @st.cache_resource
 def load_model():
     return WhisperModel("tiny", device="cpu", compute_type="int8")
+
+
+def load_audio(path):
+    # Decode with FFmpeg directly (avoids the PyAV decoder that crashes on Python 3.14)
+    cmd = ["ffmpeg", "-nostdin", "-i", path, "-f", "s16le",
+           "-ac", "1", "-ar", "16000", "-"]
+    out = subprocess.run(cmd, capture_output=True, check=True).stdout
+    return np.frombuffer(out, np.int16).astype(np.float32) / 32768.0
 
 
 def fmt(t):
@@ -50,7 +59,7 @@ if uploaded and st.button("Generate subtitles"):
             f.write(uploaded.getbuffer())
 
         with st.spinner("Transcribing with Whisper..."):
-            segs, info = load_model().transcribe(src)
+            segs, info = load_model().transcribe(load_audio(src))
             segs = list(segs)
         with st.spinner("Creating subtitles..."):
             srt = make_srt(segs, LANGS[choice])
