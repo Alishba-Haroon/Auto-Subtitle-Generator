@@ -1,172 +1,82 @@
-from flask import Flask, request, jsonify, send_file, render_template
-from werkzeug.utils import secure_filename
 import os
-import uuid
-import logging
-from datetime import datetime
+import subprocess
+import tempfile
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+import streamlit as st
+from deep_translator import GoogleTranslator
+from faster_whisper import WhisperModel
 
-app = Flask(__name__)
-app.config['SECRET_KEY'] = os.environ.get("SECRET_KEY", "dev-secret")
-app.config['UPLOAD_FOLDER'] = 'uploads'
-app.config['PROCESSED_FOLDER'] = 'processed'
-app.config['MAX_CONTENT_LENGTH'] = 100 * 1024 * 1024  
+st.set_page_config(page_title="Auto Subtitle Generator", page_icon="🎬")
+st.title("🎬 Auto Subtitle Generator")
+st.caption("Whisper transcription, translation, SRT download and subtitle embedding with FFmpeg")
 
-# Create directories if they don't exist
-os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
-os.makedirs(app.config['PROCESSED_FOLDER'], exist_ok=True)
+LANGS = {"Same as spoken": None, "English": "en", "Urdu": "ur", "Hindi": "hi",
+         "Arabic": "ar", "French": "fr", "Spanish": "es", "German": "de"}
 
-# Allowed file extensions
-ALLOWED_EXTENSIONS = {'mp4', 'avi', 'mov', 'mp3', 'wav', 'ogg', 'm4a'}
 
-def allowed_file(filename):
-    return '.' in filename and \
-           filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+@st.cache_resource
+def load_model():
+    return WhisperModel("tiny", device="cpu", compute_type="int8")
 
-# Mock subtitle generation function (replace with your actual implementation)
-def generate_subtitles(file_path, target_language):
-    """
-    Mock function to generate subtitles
-    In a real implementation, this would use:
-    - Speech recognition for transcription
-    - Translation services for different languages
-    - Subtitle file generation
-    """
-    try:
-        # Generate a unique ID for this processing job
-        job_id = str(uuid.uuid4())
-    
-        # Get subtitles for the target language, default to English if not available
-        subtitles = subtitle_data.get(target_language, subtitle_data['en'])
-        
-        # Create SRT file content
-        srt_content = ""
-        for i, subtitle in enumerate(subtitles, 1):
-            start_time = format_time(subtitle['start'])
-            end_time = format_time(subtitle['end'])
-            srt_content += f"{i}\n{start_time} --> {end_time}\n{subtitle['text']}\n\n"
-        
-        # Save SRT file
-        srt_filename = f"{job_id}.srt"
-        srt_path = os.path.join(app.config['PROCESSED_FOLDER'], srt_filename)
-        
-        with open(srt_path, 'w', encoding='utf-8') as f:
-            f.write(srt_content)
-    
-        # In a real implementation, you'd burn subtitles into the video
-        processed_filename = f"{job_id}_{secure_filename(os.path.basename(file_path))}"
-        processed_path = os.path.join(app.config['PROCESSED_FOLDER'], processed_filename)
-        
-        # Copy the original file as "processed" for demo
-        import shutil
-        shutil.copy2(file_path, processed_path)
-        
-        return {
-            'success': True,
-            'job_id': job_id,
-            'subtitles': subtitles,
-            'srt_file': srt_filename,
-            'processed_file': processed_filename,
-            'has_video': file_path.lower().endswith(('.mp4', '.avi', '.mov'))
-        }
-    except Exception as e:
-        logger.error(f"Error generating subtitles: {str(e)}")
-        return {'success': False, 'error': str(e)}
 
-def format_time(seconds):
-    """Convert seconds to SRT time format"""
-    hours = int(seconds // 3600)
-    minutes = int((seconds % 3600) // 60)
-    secs = seconds % 60
-    return f"{hours:02d}:{minutes:02d}:{secs:06.3f}".replace('.', ',')
+def fmt(t):
+    h, m, s = int(t // 3600), int(t % 3600 // 60), int(t % 60)
+    ms = int((t - int(t)) * 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
-@app.route('/')
-def index():
-    return render_template('index.html')
 
-@app.route('/generate', methods=['POST'])
-def generate_subtitles_route():
-    try:
-        # Check if file was uploaded
-        if 'file' not in request.files:
-            return jsonify({'success': False, 'error': 'No file uploaded'})
-        
-        file = request.files['file']
-        if file.filename == '':
-            return jsonify({'success': False, 'error': 'No file selected'})
-        
-        if not allowed_file(file.filename):
-            return jsonify({'success': False, 'error': 'File type not allowed'})
-        
-        # Get target language
-        target_language = request.form.get('language', 'en')
-        
-        # Save uploaded file
-        filename = secure_filename(file.filename)
-        unique_filename = f"{uuid.uuid4()}_{filename}"
-        file_path = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
-        file.save(file_path)
-        
-        logger.info(f"File uploaded: {filename}, language: {target_language}")
-        
-        # Generate subtitles
-        result = generate_subtitles(file_path, target_language)
-        
-        if result['success']:
-            return jsonify({
-                'success': True,
-                'job_id': result['job_id'],
-                'subtitles': result['subtitles'],
-                'srt_file': result['srt_file'],
-                'processed_file': result['processed_file'],
-                'has_video': result['has_video'],
-                'download_link': result['processed_file']
-            })
-        else:
-            return jsonify({'success': False, 'error': result['error']})
-            
-    except Exception as e:
-        logger.error(f"Error in generate route: {str(e)}")
-        return jsonify({'success': False, 'error': str(e)})
+def make_srt(segments, target):
+    out = []
+    for i, seg in enumerate(segments, 1):
+        text = seg.text.strip()
+        if target:
+            try:
+                text = GoogleTranslator(source="auto", target=target).translate(text)
+            except Exception:
+                pass  # keep original text if translation fails
+        out.append(f"{i}\n{fmt(seg.start)} --> {fmt(seg.end)}\n{text}\n")
+    return "\n".join(out)
 
-@app.route('/download/<filename>')
-def download_file(filename):
-    try:
-        file_path = os.path.join(app.config['PROCESSED_FOLDER'], filename)
-        if os.path.exists(file_path):
-            return send_file(file_path, as_attachment=True)
-        else:
-            return jsonify({'success': False, 'error': 'File not found'})
-    except Exception as e:
-        logger.error(f"Error downloading file: {str(e)}")
-        return jsonify({'success': False, 'error': str(e)})
 
-@app.route('/video/<filename>')
-def serve_video(filename):
-    try:
-        file_path = os.path.join(app.config['PROCESSED_FOLDER'], filename)
-        if os.path.exists(file_path):
-            return send_file(file_path)
-        else:
-            return jsonify({'success': False, 'error': 'File not found'})
-    except Exception as e:
-        logger.error(f"Error serving video: {str(e)}")
-        return jsonify({'success': False, 'error': str(e)})
+uploaded = st.file_uploader("Upload a video or audio file",
+                            type=["mp4", "avi", "mov", "mp3", "wav", "ogg", "m4a"])
+choice = st.selectbox("Subtitle language", list(LANGS))
 
-@app.route('/subtitle/<filename>')
-def serve_subtitle(filename):
-    try:
-        file_path = os.path.join(app.config['PROCESSED_FOLDER'], filename)
-        if os.path.exists(file_path):
-            return send_file(file_path, as_attachment=True)
-        else:
-            return jsonify({'success': False, 'error': 'File not found'})
-    except Exception as e:
-        logger.error(f"Error serving subtitle: {str(e)}")
-        return jsonify({'success': False, 'error': str(e)})
+if uploaded and st.button("Generate subtitles"):
+    with tempfile.TemporaryDirectory() as tmp:
+        ext = os.path.splitext(uploaded.name)[1].lower()
+        src = os.path.join(tmp, "input" + ext)
+        with open(src, "wb") as f:
+            f.write(uploaded.getbuffer())
 
-if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+        with st.spinner("Transcribing with Whisper..."):
+            segs, info = load_model().transcribe(src)
+            segs = list(segs)
+        with st.spinner("Creating subtitles..."):
+            srt = make_srt(segs, LANGS[choice])
+        with open(os.path.join(tmp, "subs.srt"), "w", encoding="utf-8") as f:
+            f.write(srt)
+
+        video_bytes = None
+        if ext in (".mp4", ".avi", ".mov"):
+            with st.spinner("Embedding subtitles with FFmpeg..."):
+                r = subprocess.run(
+                    ["ffmpeg", "-y", "-i", "input" + ext, "-vf", "subtitles=subs.srt",
+                     "-c:a", "copy", "output.mp4"],
+                    cwd=tmp, capture_output=True)
+                out_path = os.path.join(tmp, "output.mp4")
+                if r.returncode == 0 and os.path.exists(out_path):
+                    with open(out_path, "rb") as f:
+                        video_bytes = f.read()
+        st.session_state["result"] = {"srt": srt, "video": video_bytes,
+                                      "lang": info.language}
+
+res = st.session_state.get("result")
+if res:
+    st.success(f"Done! Detected spoken language: {res['lang']}")
+    st.text_area("Subtitles preview", res["srt"], height=250)
+    st.download_button("Download .srt", res["srt"], "subtitles.srt")
+    if res["video"]:
+        st.video(res["video"])
+        st.download_button("Download video with subtitles", res["video"],
+                           "subtitled.mp4", mime="video/mp4")
