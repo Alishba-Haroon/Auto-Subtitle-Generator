@@ -5,3 +5,4 @@ moviepy
 streamlit
 faster-whisper
 deep-translator
+ffmpeg
